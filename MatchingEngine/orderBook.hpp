@@ -39,6 +39,10 @@ struct memoryPool{
         return temp;
     }
 
+    bool full() const{
+        return freeHead == nullptr;
+    }
+
     void deallocate(Order* o){
         o->next = freeHead;
         freeHead = o;
@@ -316,6 +320,9 @@ public:
 
     std::optional<std::vector<Fill>> submit(Order& incoming){
         if(!validate(incoming)) return std::nullopt;
+        // Reject up front if a limit order might need to rest and there is no slot,
+        // so it never trades partially and then gets silently dropped.
+        if(incoming.type == Type::Limit && pool.full()) return std::nullopt;
         std::vector<Fill> fills;
         auto& oppositeSide = getMap(opposite(incoming.side));
             while (incoming.quantity > 0 && !oppositeSide.empty()) {
@@ -409,6 +416,9 @@ public:
    bool  modify(Id id, std::optional<Price> newPrice, std::optional<Quantity> newQuantity){
         auto it = cancelIndex.find(id);
         if (it == cancelIndex.end()) return false;
+        // Validate before anything is cancelled, so a bad request leaves the order untouched.
+        if(newQuantity.has_value() && *newQuantity < 0) return false;
+        if(newPrice.has_value() && *newPrice <= 0) return false;
         if(newQuantity == 0){
             cancel(id);
             return true;
@@ -426,15 +436,14 @@ public:
             currentQuantity = *newQuantity;
             }
             Order replacement{currentSide, Type::Limit, currentPrice, currentQuantity, id, 0};
-            submit(replacement);
-            return true;
+            return submit(replacement).has_value();
         
         }else if(newQuantity.has_value()){
                 if(*newQuantity >  currentQuantity){
                     cancel(id);
                     currentQuantity = *newQuantity;
                     Order replacement{currentSide, Type::Limit, currentPrice, currentQuantity, id, 0};
-                    submit(replacement);
+                    return submit(replacement).has_value();
                 }else if(order.quantity > *newQuantity){
                     order.quantity = *newQuantity;
                 }
@@ -659,7 +668,7 @@ struct BenchContext {
    size_t drainCap = 64;
 };
 
-bool volumeConserved(Quantity volBefore, Quantity volAfter, Quantity incomingQuantity, Quantity tradedQty, Type orderType, bool rejected) {
+inline bool volumeConserved(Quantity volBefore, Quantity volAfter, Quantity incomingQuantity, Quantity tradedQty, Type orderType, bool rejected) {
     if (rejected) {
         return ((volAfter - volBefore) == 0 && tradedQty == 0);
     } else if (orderType == Type::Limit) {
@@ -779,7 +788,7 @@ using Queue = LockFreeQueue;
 using Queue = RingBuffer;
 #endif
 
-void writerLoop(Queue& queue, OrderBook& book, WriterContext* ctx = nullptr, BenchContext* btx = nullptr) {
+inline void writerLoop(Queue& queue, OrderBook& book, WriterContext* ctx = nullptr, BenchContext* btx = nullptr) {
     #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     #endif  
