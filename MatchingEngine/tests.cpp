@@ -1212,6 +1212,76 @@ void runmemoryPoolTests() {
     testPoolInterleavedAllocateFree();
 }
 
+void check(bool ok, const std::string& name){
+    if(ok) std::println("[PASS] {}", name);
+    else   std::println("[FAIL] {}", name);
+}
+
+void testModifyRejectsNegativeQuantity(){
+    OrderBook book;
+    Order o{Side::Sell, Type::Limit, 100, 50, 1, 0};
+    book.submit(o);
+    bool ok = !book.modify(1, std::nullopt, -5)
+           && book.getOrderInfo(1)->quantity == 50
+           && book.quantityAt(Side::Sell, 100) == 50;
+    check(ok, "modify rejects negative quantity and leaves the order untouched");
+}
+
+void testModifyBadPriceChangeKeepsOrder(){
+    OrderBook book;
+    Order o{Side::Sell, Type::Limit, 100, 50, 1, 0};
+    book.submit(o);
+    bool ok = !book.modify(1, 101, -5)
+           && !book.modify(1, 0, std::nullopt)
+           && !book.modify(1, -3, 20)
+           && book.contains(1)
+           && book.quantityAt(Side::Sell, 100) == 50;
+    check(ok, "modify with a bad price or quantity does not delete the order");
+}
+
+void testFullPoolRejectsLimitOrder(){
+    OrderBook book(1);
+    Order a{Side::Sell, Type::Limit, 100, 50, 1, 0};
+    Order b{Side::Sell, Type::Limit, 101, 50, 2, 0};
+    book.submit(a);
+    auto res = book.submit(b);
+    bool ok = !res.has_value()
+           && !book.contains(2)
+           && book.totalRestingVolume() == 50;
+    check(ok, "full pool rejects a limit order instead of dropping it silently");
+}
+
+void testFullPoolNoPartialFill(){
+    // A crossing limit order must not trade and then lose its remainder.
+    OrderBook book(1);
+    Order a{Side::Sell, Type::Limit, 100, 50, 1, 0};
+    Order b{Side::Buy, Type::Limit, 100, 80, 2, 0};
+    book.submit(a);
+    auto res = book.submit(b);
+    bool ok = !res.has_value()
+           && book.quantityAt(Side::Sell, 100) == 50;
+    check(ok, "full pool rejects a crossing limit order before any fill");
+}
+
+void testFullPoolMarketOrderStillTrades(){
+    OrderBook book(1);
+    Order a{Side::Sell, Type::Limit, 100, 50, 1, 0};
+    Order m{Side::Buy, Type::Market, 0, 20, 2, 0};
+    book.submit(a);
+    auto res = book.submit(m);
+    bool ok = res.has_value() && res->size() == 1
+           && book.quantityAt(Side::Sell, 100) == 30;
+    check(ok, "full pool still accepts a market order (it never rests)");
+}
+
+void runBugfixTests(){
+    testModifyRejectsNegativeQuantity();
+    testModifyBadPriceChangeKeepsOrder();
+    testFullPoolRejectsLimitOrder();
+    testFullPoolNoPartialFill();
+    testFullPoolMarketOrderStillTrades();
+}
+
 
 
 
@@ -1654,7 +1724,8 @@ void runRingBufferTests(){
 int main(){
     Test t;
 
-    /*std::vector<Order> buyAggressorOrders {
+    t.runBugfixTests();
+    std::vector<Order> buyAggressorOrders {
         {Side::Sell, Type::Limit, 102, 100, 1, 0},
         {Side::Sell, Type::Limit, 103, 50, 2, 0},
         {Side::Buy, Type::Limit, 103, 90, 3, 0}
@@ -1950,7 +2021,7 @@ int main(){
     } else {
         std::cout << "Fuzzing completed without detecting issues.\n";
 
-    }*/
+    }
 
     int drainCap = 1024;
     
